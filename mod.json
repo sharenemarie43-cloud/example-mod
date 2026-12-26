@@ -1,17 +1,31 @@
 {
-	"geode": "$GEODE_VERSION",
-	"gd": {
-		"win": "2.2081",
-		"android": "2.2081",
-		"mac": "2.2081",
-		"ios": "2.2081"
-	},
-	"id": "$MOD_ID",
-	"name": "$MOD_NAME",
-	"version": "$MOD_VERSION",
-	"developer": "$MOD_DEVELOPER",
-	"description": "$MOD_DESCRIPTION",
-	"dependencies": {
-		"geode.node-ids": ">=v1.23.3"
-	}
+  "geode": "6.0.0",
+  "gd": { "android": "2.2091" },
+  "id": "daviegunz21-prog.layout-deco",
+  "name": "Layout Deco",
+  "version": "v1.0.0",
+  "developer": "daviegunz21-prog",
+  "description": "Turns layouts into glowing futuristic deco with 5 templates.",
+  "settings": {
+    "template": { "type": "string", "name": "Template", "default": "Neon Circuit", "one-of": ["Neon Circuit", "Cyber Magenta", "Plasma Core", "Toxic Grid", "Void Signal"] },
+    "enable-lines": { "type": "bool", "name": "Edge lines", "default": true },
+    "enable-glow": { "type": "bool", "name": "Edge glow", "default": true },
+    "enable-panels": { "type": "bool", "name": "Inner panel details", "default": true },
+    "enable-orbs": { "type": "bool", "name": "Glow orbs", "default": true },
+    "spike-glow": { "type": "bool", "name": "Glow on spikes", "default": true },
+    "hide-blocks": { "type": "bool", "name": "Hide layout blocks", "default": true, "description": "Blocks stay solid but are invisible in play. Remove Deco shows them again." },
+    "custom-colors": { "type": "bool", "name": "Use my colors", "default": false },
+    "line-color": { "type": "color", "name": "Line color", "default": "#00f0ff" },
+    "glow-color": { "type": "color", "name": "Glow color", "default": "#0066ff" },
+    "accent-color": { "type": "color", "name": "Accent color", "default": "#ffffff" },
+    "color-channel": { "type": "int", "name": "First color channel", "default": 900, "min": 1, "max": 997, "description": "Uses this channel and the next two." },
+    "editor-layer": { "type": "int", "name": "Deco editor layer", "default": 10, "min": 0, "max": 999 },
+    "line-offset": { "type": "float", "name": "Line offset", "default": 0, "min": -30, "max": 30, "description": "Increase to push lines outward." },
+    "glow-offset": { "type": "float", "name": "Glow offset", "default": 15, "min": -30, "max": 60 },
+    "rotation-fix": { "type": "int", "name": "Edge rotation fix", "default": 0, "min": 0, "max": 270, "description": "Try 90 or 180 if lines or glow face the wrong way." },
+    "line-id": { "type": "int", "name": "Line object ID", "default": 1753, "min": 1, "max": 4539 },
+    "glow-id": { "type": "int", "name": "Glow object ID", "default": 503, "min": 1, "max": 4539 },
+    "orb-small-id": { "type": "int", "name": "Small orb ID", "default": 1887, "min": 1, "max": 4539 },
+    "orb-large-id": { "type": "int", "name": "Large orb ID", "default": 1888, "min": 1, "max": 4539 }
+  }
 }
