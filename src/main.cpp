@@ -2,30 +2,47 @@
 #include <Geode/modify/EditorUI.hpp>
 #include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
+#include <Geode/ui/ColorPickPopup.hpp>
 #include <array>
 #include <cmath>
 #include <set>
 
 using namespace geode::prelude;
 
-// inset: second line inside the block (0 = none)
-// panel: 0 = small inner line, 1 = cross, 2 = large orb
-// every: place an inner detail on every Nth block
 struct Theme {
     char const* name;
     ccColor3B line, glow, accent;
-    float inset;
-    int panel;
-    int every;
 };
 
 static std::array<Theme, 5> const THEMES {{
-    {"Neon Circuit",  {0,240,255},   {0,100,255},  {255,255,255}, 0.f, 0, 2},
-    {"Cyber Magenta", {255,40,200},  {130,0,255},  {0,240,255},   6.f, 0, 3},
-    {"Plasma Core",   {255,200,40},  {255,80,0},   {255,240,180}, 0.f, 2, 4},
-    {"Toxic Grid",    {80,255,60},   {0,160,70},   {210,255,0},   0.f, 1, 2},
-    {"Void Signal",   {240,240,255}, {110,60,255}, {180,140,255}, 9.f, 2, 6},
+    {"Neon Circuit",  {0,240,255},   {0,100,255},  {255,255,255}},
+    {"Cyber Magenta", {255,40,200},  {130,0,255},  {0,240,255}},
+    {"Plasma Core",   {255,200,40},  {255,80,0},   {255,240,180}},
+    {"Toxic Grid",    {80,255,60},   {0,160,70},   {210,255,0}},
+    {"Void Signal",   {240,240,255}, {110,60,255}, {180,140,255}},
 }};
+
+// one short line inside a block: offset from center, rotation, length, color
+struct Seg { float x, y, rot, len; bool accent; };
+
+// pieces sit side by side, never stacked inside each other
+static std::array<std::vector<Seg>, 5> const PATTERNS {{
+    // circuit trace
+    {{-4,-4,0,12,false}, {2,2,90,12,true}},
+    // twin slashes
+    {{-4,0,135,16,false}, {4,0,135,16,true}},
+    // diamond
+    {{4,4,45,11,false}, {4,-4,135,11,true}, {-4,-4,45,11,false}, {-4,4,135,11,true}},
+    // chevron
+    {{0,3.5f,45,10,false}, {0,-3.5f,135,10,true}},
+    // corner brackets
+    {{-6,9,0,6,false}, {-9,6,90,6,false}, {6,-9,0,6,true}, {9,-6,90,6,true}},
+}};
+
+// 2.2 shapes: hollow hexagon, diamond, glow star, hollow triangle, crosshair
+static std::array<int, 5> const CENTERS {{ 3806, 3936, 3969, 3808, 3890 }};
+constexpr int CORNER_DOT = 3080; // small outlined dot
+constexpr int TOP_BEAM = 3832;   // two-way glow line
 
 static int themeIndex() {
     auto name = Mod::get()->getSettingValue<std::string>("template");
@@ -65,10 +82,14 @@ public:
         action->m_colorID = channel;
     }
 
-    void place(int id, CCPoint pos, float rotation, int channel) {
+    void place(int id, CCPoint pos, float rotation, int channel,
+               ZLayer layer, float sx = 1.f, float sy = 1.f) {
         auto obj = m_editorLayer->createObject(id, pos, false);
         if (!obj) return;
         obj->setRotation(rotation);
+        obj->updateCustomScaleX(sx);
+        obj->updateCustomScaleY(sy);
+        obj->m_zLayer = layer;
         obj->m_editorLayer = static_cast<short>(num("editor-layer"));
         if (obj->m_baseColor) obj->m_baseColor->m_colorID = channel;
         if (obj->m_detailColor) obj->m_detailColor->m_colorID = channel;
@@ -94,11 +115,18 @@ public:
         };
 
         // snapshot first, because creating objects changes m_objects
-        std::vector<GameObject*> solids, spikes;
+        std::vector<GameObject*> solids, spikes, slopes;
         std::set<std::pair<int, int>> filled;
         for (auto obj : CCArrayExt<GameObject*>(m_editorLayer->m_objects)) {
             if (isSolid(obj)) {
                 solids.push_back(obj);
+                auto r = obj->getObjectRect();
+                for (float x = r.getMinX() + 1.f; x < r.getMaxX(); x += 7.5f)
+                    for (float y = r.getMinY() + 1.f; y < r.getMaxY(); y += 7.5f)
+                        filled.insert(cell(x, y));
+            }
+            else if (obj->m_objectType == GameObjectType::Slope && !obj->m_isHide) {
+                slopes.push_back(obj);
                 auto r = obj->getObjectRect();
                 for (float x = r.getMinX() + 1.f; x < r.getMaxX(); x += 7.5f)
                     for (float y = r.getMinY() + 1.f; y < r.getMaxY(); y += 7.5f)
@@ -110,8 +138,8 @@ public:
             }
         }
 
-        if (solids.empty()) {
-            FLAlertLayer::create("Layout Deco", "No layout blocks found.", "OK")->show();
+        if (solids.empty() && slopes.empty() && spikes.empty()) {
+            FLAlertLayer::create("Layout Deco", "No layout objects found.", "OK")->show();
             return;
         }
 
@@ -119,24 +147,38 @@ public:
         int glowCh = lineCh + 1;
         int accentCh = lineCh + 2;
         this->setChannel(lineCh, color("line-color", theme.line));
-        this->setChannel(glowCh, color("glow-color", theme.glow));
+        ccColor3B glowColor = color("glow-color", theme.glow);
+        if (flag("match-glow")) {
+            // a slightly darker shade of the line color
+            auto base = color("line-color", theme.line);
+            auto shade = [](GLubyte v) { return static_cast<GLubyte>(v * 0.75f); };
+            glowColor = { shade(base.r), shade(base.g), shade(base.b) };
+        }
+        this->setChannel(glowCh, glowColor);
         this->setChannel(accentCh, color("accent-color", theme.accent));
         m_editorLayer->m_updateColorSprites = true;
 
         int lineId = num("line-id");
         int glowId = num("glow-id");
+        int orbId = num("orb-small-id");
         float lineOff = dec("line-offset");
-        float glowOff = dec("glow-offset");
+        float glowSize = dec("glow-size");
+        float glowDist = dec("glow-distance") * glowSize;
         float fix = static_cast<float>(num("rotation-fix"));
+        auto const& pattern = PATTERNS[themeIndex()];
 
         // top, right, bottom, left (clockwise, same as GD rotation)
         std::array<CCPoint, 4> const dirs {{ {0, 1}, {1, 0}, {0, -1}, {-1, 0} }};
-        int count = 0;
+
+        bool extras = flag("enable-extras");
+        float extraSize = dec("extra-size");
+        int block = 0;
 
         for (auto obj : solids) {
+            bool open[4] = { false, false, false, false };
+            block++;
             auto r = obj->getObjectRect();
             CCPoint mid { r.getMidX(), r.getMidY() };
-            bool exposed = false;
 
             for (int side = 0; side < 4; side++) {
                 CCPoint d = dirs[side];
@@ -152,34 +194,85 @@ public:
                     CCPoint edge = mid + along * t + d * half;
                     CCPoint probe = edge + d * 5.f;
                     if (filled.count(cell(probe.x, probe.y))) continue;
-                    exposed = true;
+                    open[side] = true;
 
-                    if (flag("enable-lines")) {
-                        place(lineId, edge + d * lineOff, rot, lineCh);
-                        if (theme.inset > 0)
-                            place(lineId, edge - d * theme.inset, rot, accentCh);
-                    }
+                    // glow goes behind, thinner; line stays on top
                     if (flag("enable-glow"))
-                        place(glowId, edge + d * glowOff, rot, glowCh);
+                        place(glowId, edge + d * glowDist, rot, glowCh, ZLayer::B2, 1.f, glowSize);
+                    if (flag("enable-lines"))
+                        place(lineId, edge + d * lineOff, rot, lineCh, ZLayer::T1);
                 }
             }
 
-            if (++count % theme.every != 0) continue;
-            if (theme.panel == 2) {
-                if (flag("enable-orbs")) place(num("orb-large-id"), mid, 0.f, glowCh);
+            if (extras) {
+                // a dot on each outer corner
+                for (int side = 0; side < 4; side++) {
+                    int next = (side + 1) % 4;
+                    if (!open[side] || !open[next]) continue;
+                    CCPoint corner = dirs[side] + dirs[next];
+                    place(CORNER_DOT, mid + CCPoint{corner.x * r.size.width / 2.f, corner.y * r.size.height / 2.f},
+                          0.f, accentCh, ZLayer::T2, 0.5f, 0.5f);
+                }
+                // a light beam floating over some open tops
+                if (open[0] && block % 4 == 0)
+                    place(TOP_BEAM, mid + CCPoint{0, r.size.height / 2.f + 12.f}, 0.f,
+                          accentCh, ZLayer::B2, extraSize, extraSize);
             }
-            else if (flag("enable-panels") && !exposed) {
-                place(lineId, mid, fix, accentCh);
-                if (theme.panel == 1) place(lineId, mid, 90.f + fix, accentCh);
+
+            if (r.size.width < 28.f || r.size.height < 28.f) continue;
+
+            // every third block gets a shape instead of lines, so nothing overlaps
+            if (extras && block % 3 == 0) {
+                place(CENTERS[themeIndex()], mid, 0.f, accentCh, ZLayer::T1, extraSize, extraSize);
+                continue;
             }
-            else if (flag("enable-orbs") && exposed) {
-                place(num("orb-small-id"), mid, 0.f, accentCh);
+            if (!flag("enable-panels")) continue;
+            for (auto const& seg : pattern) {
+                place(lineId, mid + CCPoint{seg.x, seg.y}, seg.rot + fix,
+                      seg.accent ? accentCh : lineCh, ZLayer::T1, seg.len / 30.f);
             }
+            if (themeIndex() == 0 && flag("enable-orbs"))
+                place(orbId, mid + CCPoint{2, 10}, 0.f, accentCh, ZLayer::T1, 0.25f, 0.25f);
         }
 
-        if (flag("spike-glow")) {
-            for (auto spike : spikes)
-                place(num("orb-small-id"), spike->getPosition(), 0.f, glowCh);
+        for (auto obj : slopes) {
+            auto r = obj->getObjectRect();
+            CCPoint mid { r.getMidX(), r.getMidY() };
+            float w = r.size.width, h = r.size.height;
+
+            // which corner is solid: start bottom right, then flip and rotate
+            float cx = obj->m_isFlipX ? -1.f : 1.f;
+            float cy = obj->m_isFlipY ? 1.f : -1.f;
+            float a = obj->getRotation() * 3.14159265f / 180.f;
+            float sx = cx * std::cos(a) + cy * std::sin(a) >= 0 ? 1.f : -1.f;
+            float sy = cy * std::cos(a) - cx * std::sin(a) >= 0 ? 1.f : -1.f;
+
+            // line along the diagonal, glow on the empty side of it
+            float len = std::sqrt(w * w + h * h);
+            CCPoint n { -sx * h / len, -sy * w / len };
+            float rot = std::atan2(n.x, n.y) * 180.f / 3.14159265f + fix;
+            if (flag("enable-glow"))
+                place(glowId, mid + n * glowDist, rot, glowCh, ZLayer::B2, len / 30.f, glowSize);
+            if (flag("enable-lines"))
+                place(lineId, mid + n * lineOff, rot, lineCh, ZLayer::T1, len / 30.f);
+        }
+
+        for (auto spike : spikes) {
+            if (flag("spike-glow"))
+                place(orbId, spike->getPosition(), 0.f, glowCh, ZLayer::B2, 0.6f, 0.6f);
+
+            int id = spike->m_objectID;
+            if (!flag("spike-deco") || (id != 8 && id != 39 && id != 103 && id != 392)) continue;
+
+            // smaller fake spike inside the real one, sharing its base-to-tip direction
+            auto size = spike->getContentSize();
+            float w = size.width * std::abs(spike->m_scaleX);
+            float h = size.height * std::abs(spike->m_scaleY);
+            float rot = spike->getRotation() + (spike->m_isFlipY ? 180.f : 0.f);
+            float a = rot * 3.14159265f / 180.f;
+            CCPoint down { -std::sin(a), -std::cos(a) };
+            place(1889, spike->getPosition() + down * (h * 0.075f), rot, accentCh,
+                  ZLayer::T1, 0.55f * w / 30.f, 0.55f * h / 30.f);
         }
 
         if (m_fields->placed.empty()) {
@@ -189,9 +282,11 @@ public:
         }
 
         if (flag("hide-blocks")) {
-            for (auto obj : solids) {
-                obj->m_isHide = true;
-                m_fields->hidden.push_back(obj);
+            for (auto group : { &solids, &slopes }) {
+                for (auto obj : *group) {
+                    obj->m_isHide = true;
+                    m_fields->hidden.push_back(obj);
+                }
             }
         }
 
@@ -207,13 +302,13 @@ class DecoPopup : public geode::Popup {
     CCLabelBMFont* m_name = nullptr;
 
     bool init(DecoEditorUI* ui) {
-        if (!Popup::init(280.f, 190.f)) return false;
+        if (!Popup::init(280.f, 230.f)) return false;
         m_ui = ui;
         this->setTitle("Layout Deco");
 
         m_name = CCLabelBMFont::create(THEMES[themeIndex()].name, "bigFont.fnt");
         m_name->setScale(0.55f);
-        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {0, 30});
+        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {0, 55});
 
         auto arrow = [&](bool right, int step, float x) {
             auto spr = CCSprite::createWithSpriteFrameName("GJ_arrow_03_001.png");
@@ -221,7 +316,7 @@ class DecoPopup : public geode::Popup {
             spr->setFlipX(right);
             auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(DecoPopup::onArrow));
             btn->setTag(step);
-            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, 30});
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, 55});
         };
         arrow(false, 4, -115);
         arrow(true, 1, 115);
@@ -230,9 +325,12 @@ class DecoPopup : public geode::Popup {
             auto btn = CCMenuItemSpriteExtra::create(ButtonSprite::create(text), this, cb);
             m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {x, y});
         };
-        button("Decorate", menu_selector(DecoPopup::onDecorate), 0, -12);
-        button("Remove", menu_selector(DecoPopup::onRemove), -60, -55);
-        button("Settings", menu_selector(DecoPopup::onSettings), 60, -55);
+        button("Line color", menu_selector(DecoPopup::onLineColor), -62, 18);
+        button("Accent", menu_selector(DecoPopup::onAccentColor), 68, 18);
+        button("Theme colors", menu_selector(DecoPopup::onResetColors), 0, -18);
+        button("Decorate", menu_selector(DecoPopup::onDecorate), 0, -54);
+        button("Remove", menu_selector(DecoPopup::onRemove), -60, -90);
+        button("Settings", menu_selector(DecoPopup::onSettings), 60, -90);
         return true;
     }
 
@@ -240,6 +338,30 @@ class DecoPopup : public geode::Popup {
         int next = (themeIndex() + sender->getTag()) % 5;
         Mod::get()->setSettingValue<std::string>("template", THEMES[next].name);
         m_name->setString(THEMES[next].name);
+    }
+    void pickColor(char const* key, ccColor3B themeColor) {
+        bool custom = flag("custom-colors");
+        auto current = custom ? Mod::get()->getSettingValue<ccColor3B>(key) : themeColor;
+        auto popup = ColorPickPopup::create(current);
+        std::string name = key;
+        popup->setCallback([name](ccColor4B const& c) {
+            // first custom pick keeps the theme's other color
+            if (!flag("custom-colors")) {
+                auto const& theme = THEMES[themeIndex()];
+                Mod::get()->setSettingValue<ccColor3B>("line-color", theme.line);
+                Mod::get()->setSettingValue<ccColor3B>("accent-color", theme.accent);
+                Mod::get()->setSettingValue<ccColor3B>("glow-color", theme.glow);
+                Mod::get()->setSettingValue<bool>("custom-colors", true);
+            }
+            Mod::get()->setSettingValue<ccColor3B>(name, ccColor3B{c.r, c.g, c.b});
+        });
+        popup->show();
+    }
+    void onLineColor(CCObject*) { pickColor("line-color", THEMES[themeIndex()].line); }
+    void onAccentColor(CCObject*) { pickColor("accent-color", THEMES[themeIndex()].accent); }
+    void onResetColors(CCObject*) {
+        Mod::get()->setSettingValue<bool>("custom-colors", false);
+        Notification::create("Using theme colors", NotificationIcon::Info)->show();
     }
     void onDecorate(CCObject*) { m_ui->decorate(); this->onClose(nullptr); }
     void onRemove(CCObject*) { m_ui->removeDeco(); this->onClose(nullptr); }
